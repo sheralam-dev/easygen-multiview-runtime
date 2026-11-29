@@ -24,6 +24,12 @@ jobs:
       - name: Build CLI
         shell: pwsh
         run: |
+          # MSVC requires storage duration for BIAS when std::min binds it by reference in a captureless lambda.
+          $file = 'source/src/uv_bake.cpp'
+          $text = [IO.File]::ReadAllText($file)
+          $before = 'constexpr int64_t BIAS = (int64_t)1 << 20;'
+          if (!$text.Contains($before)) { throw 'Upstream patch context changed' }
+          [IO.File]::WriteAllText($file, $text.Replace($before, 'static constexpr int64_t BIAS = (int64_t)1 << 20;'))
           cmake -S source -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_CUDA=ON '-DCMAKE_CUDA_ARCHITECTURES=60;61;70;75;80;86;89;90'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build --target trellis-cli --parallel 4
@@ -42,6 +48,13 @@ jobs:
           Copy-Item source/LICENSE dist/LICENSE-trellis.txt
           Copy-Item source/NOTICE dist/NOTICE.txt
           Copy-Item source/thirdparty/ggml/LICENSE dist/LICENSE-ggml.txt
+          New-Item -ItemType Directory dist/third-party-notices | Out-Null
+          Copy-Item source/thirdparty/xatlas/xatlas.h dist/third-party-notices/xatlas.h.txt
+          Copy-Item source/thirdparty/meshoptimizer/LICENSE.md dist/third-party-notices/meshoptimizer-LICENSE.md
+          Copy-Item source/thirdparty/stb/*.h dist/third-party-notices/
+          Get-ChildItem build/_deps/libwebp-src -File | Where-Object { $_.Name -in @('COPYING','PATENTS','AUTHORS') } | Copy-Item -Destination dist/third-party-notices/
+          $crt = Join-Path $env:VCToolsRedistDir 'x64/Microsoft.VC143.CRT'
+          if (Test-Path $crt) { Copy-Item "$crt/*.dll" dist/ }
           Get-ChildItem $env:CUDA_PATH -Filter 'EULA*' | Copy-Item -Destination dist
           $helpText = (& ./dist/trellis-cli.exe --help 2>&1 | Out-String)
           if ($LASTEXITCODE) { throw "CLI failed: $LASTEXITCODE $helpText" }
@@ -49,7 +62,7 @@ jobs:
             if (!$helpText.Contains($flag)) { throw "Missing flag $flag" }
           }
           $helpText | Set-Content dist/cli-help.txt
-          'Source: raven38/pixal3d.cpp d1b4926452f9e09702b891db5f05acc845e153ed; CUDA 12.9.1; sm60,61,70,75,80,86,89,90. CLI startup tested; GPU inference not tested on hosted runner. No code-signing certificate applied.' | Set-Content dist/BUILD.txt
+          'Source: raven38/pixal3d.cpp d1b4926452f9e09702b891db5f05acc845e153ed + MSVC static-constexpr BIAS fix (see build workflow); CUDA 12.9.1; sm60,61,70,75,80,86,89,90. CLI startup tested; GPU inference not tested on hosted runner. No code-signing certificate applied.' | Set-Content dist/BUILD.txt
           7z a -tzip -mx=5 easygen-multiview-cuda12-windows-x64.zip ./dist/*
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $asset = Get-Item easygen-multiview-cuda12-windows-x64.zip
