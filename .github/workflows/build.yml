@@ -1,0 +1,63 @@
+name: Build EasyGen CUDA multi-view runtime
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  windows-cuda:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: raven38/pixal3d.cpp
+          ref: d1b4926452f9e09702b891db5f05acc845e153ed
+          submodules: recursive
+          path: source
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: seanmiddleditch/gha-setup-ninja@v5
+      - uses: Jimver/cuda-toolkit@v0.2.30
+        with:
+          cuda: '12.9.1'
+          method: network
+      - name: Build CLI
+        shell: pwsh
+        run: |
+          cmake -S source -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_CUDA=ON '-DCMAKE_CUDA_ARCHITECTURES=60;61;70;75;80;86;89;90'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build --target trellis-cli --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Package and check CLI
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item build/trellis-cli.exe dist/
+          Get-ChildItem build -Filter '*.dll' | Copy-Item -Destination dist
+          foreach ($pattern in @('cudart64_*.dll','cublas64_*.dll','cublasLt64_*.dll')) {
+            $dll = Get-ChildItem $env:CUDA_PATH -Recurse -Filter $pattern | Select-Object -First 1
+            if (!$dll) { throw "Missing CUDA dependency $pattern" }
+            Copy-Item $dll.FullName dist/
+          }
+          Copy-Item source/LICENSE dist/LICENSE-trellis.txt
+          Copy-Item source/NOTICE dist/NOTICE.txt
+          Copy-Item source/thirdparty/ggml/LICENSE dist/LICENSE-ggml.txt
+          Get-ChildItem $env:CUDA_PATH -Filter 'EULA*' | Copy-Item -Destination dist
+          $helpText = (& ./dist/trellis-cli.exe --help 2>&1 | Out-String)
+          if ($LASTEXITCODE) { throw "CLI failed: $LASTEXITCODE $helpText" }
+          foreach ($flag in @('--trellis2-mv','--trellis2-mv-mode','--res','--output','--models','--seed','--gpu','--webp','--require-gpu','--no-texture')) {
+            if (!$helpText.Contains($flag)) { throw "Missing flag $flag" }
+          }
+          $helpText | Set-Content dist/cli-help.txt
+          'Source: raven38/pixal3d.cpp d1b4926452f9e09702b891db5f05acc845e153ed; CUDA 12.9.1; sm60,61,70,75,80,86,89,90. CLI startup tested; GPU inference not tested on hosted runner. No code-signing certificate applied.' | Set-Content dist/BUILD.txt
+          7z a -tzip -mx=5 easygen-multiview-cuda12-windows-x64.zip ./dist/*
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $asset = Get-Item easygen-multiview-cuda12-windows-x64.zip
+          @{name=$asset.Name; size=$asset.Length; sha256=(Get-FileHash $asset -Algorithm SHA256).Hash.ToLower(); source='d1b4926452f9e09702b891db5f05acc845e153ed'} | ConvertTo-Json | Set-Content runtime-metadata.json
+      - name: Publish runtime
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create multiview-d1b4926-cuda12-r1 easygen-multiview-cuda12-windows-x64.zip runtime-metadata.json --repo $env:GITHUB_REPOSITORY --title 'EasyGen TRELLIS multi-view CUDA 12 runtime' --notes 'Pinned Pixal3D.cpp TRELLIS multi-image CLI. Reuses TRELLIS Q4 weights. Includes RTX 3070 (sm86) support. CLI startup and flags verified; full GPU inference requires user hardware validation. Binaries are not code-signed.' --prerelease
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
